@@ -1,0 +1,49 @@
+blueprint:
+  name: 整缸联动 — 造浪结束喂食（独立恢复）
+  description: >-
+    与“整缸联动 — 喂食与维护 v2”配套。造浪泵确认退出原生喂食后，关闭灯的喂食开关。
+    独立运行，避免整缸联动的 restart 模式取消灯具尚未完成的日程恢复。
+    不主动启动造浪、回水或蛋分，也不在维护模式中结束喂食。
+  domain: automation
+  input:
+    feeding_switch:
+      name: 灯的喂食开关
+      selector:
+        entity:
+          domain: switch
+    maintenance_toggle:
+      name: 维护开关
+      selector:
+        entity:
+          domain: input_boolean
+    pump_fan:
+      name: 造浪泵
+      selector:
+        entity:
+          domain: fan
+    pump_flow_mode:
+      name: 造浪泵水流模式
+      selector:
+        entity:
+          domain: sensor
+mode: single
+variables:
+  feeding: !input feeding_switch
+  maintenance: !input maintenance_toggle
+  pump: !input pump_fan
+  flow: !input pump_flow_mode
+trigger:
+  - platform: state
+    entity_id: !input pump_flow_mode
+    from: feed
+condition:
+  - condition: template
+    value_template: >-
+      {{ is_state(maintenance, 'off')
+         and is_state(feeding, 'on')
+         and is_state(pump, 'on')
+         and states(flow) in ['constant', 'pulse', 'sine', 'surge', 'turbulence'] }}
+action:
+  - action: switch.turn_off
+    target:
+      entity_id: !input feeding_switch

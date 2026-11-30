@@ -37,6 +37,8 @@
 
 | 蓝图 | 作用 | 一键导入 |
 |---|---|---|
+| whole_tank_modes_v2 | 喂食保持回水和蛋分运行；维护独立停机 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_modes_v2.yaml) |
+| whole_tank_feed_finish | 造浪结束时独立关闭灯喂食，配合上一条 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_feed_finish.yaml) |
 | whole_tank_feed | 灯喂食→泵暂停，喂完恢复 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_feed.yaml) |
 | whole_tank_storm | 雷暴：随机间隔的「闪电 + 泵打大浪」一阵阵 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_storm.yaml) |
 | whole_tank_day_night_flow | 日出强流、日落柔流 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_day_night_flow.yaml) |
@@ -172,14 +174,24 @@ lightning-rainy执行。均为草稿值，未实机验收；风暴的fan百分�
 > 天气数据来自 HA 的天气集成(Met.no / 和风等),本集成没有自己的天气源。灯的
 > 闪电/云彩是手动按钮,这些蓝图才是把它们接到天气、太阳和泵上的东西。
 
-## Unified feeding and maintenance v2 (opt-in, current household staged OFF)
+## Unified feeding and maintenance v2 (opt-in)
 
 `whole_tank_modes_v2.yaml` coordinates native feed and maintenance through one
 owner. Select an input_boolean maintenance helper, a separate persistent lamp
-restore marker, explicit native feed button/flow sensor, and confirmed supply
-entities. A DualKey raw button is a momentary event source, not the persistent
-maintenance switch for this dropdown. Do not enable this together with the old
-feeding/maintenance owners; keep original configs for rollback.
+restore marker, explicit native feed button/flow sensor, the pump's native feed
+time, the lamp's backup feed duration, and confirmed supply entities. Feeding
+leaves return and skimmer power on and presses the wave pump's native feed button
+once. While idle, the lamp's backup timer tracks the pump's feed time plus two
+minutes. A DualKey raw button is a momentary event source, not the persistent
+maintenance switch for this dropdown.
+
+Create a second automation from `whole_tank_feed_finish.yaml` using the same
+lamp feeding switch, maintenance helper, wave pump and flow sensor. When the pump
+reports a transition from `feed` to normal flow, this independent automation
+closes lamp feeding and lets the lamp finish its schedule recovery before the
+main automation reacts. An explicit DualKey feed-off action still ends feeding
+early. Do not enable the old `whole_tank_feed.yaml` or other feed/maintenance
+owners alongside this pair; that older blueprint intentionally cuts extra power.
 
 Maintenance: stop wave/lamp, stop skimmer, confirm reported off (10s timeout),
 then cut return. Normal restore: return first; confirm reported on (10s timeout),
@@ -195,5 +207,8 @@ skimmer and return should be on, not arbitrary manual-off snapshots. A lamp off
 before maintenance stays off; owned restoration uses retained mode/current program,
 not a saved manual-slider brightness. Heater/master/unknown endpoints are unbound.
 
-Local17 template tests and HA schema checks are software evidence only; household
-configuration is still staged off. No live maintenance or supply-cycle acceptance.
+Importing updated blueprint files does not change a running automation until
+its bound file is replaced and automations are reloaded. Check both loaded
+automation bindings and the lamp's device-reported mode after migration.
+The isolated branch tests cover the feed and maintenance paths; actual device
+recovery and supply-cycle behavior require observation during natural use.

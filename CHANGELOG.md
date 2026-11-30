@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Keep return pump and skimmer powered during feeding. Use the wave pump's
+  native feed button; keep lamp feed duration as a two-minute backup after
+  the pump's configured feed time. Maintenance still owns supply shutdown.
+- Add `whole_tank_feed_finish.yaml` as a separate automation. The main
+  `restart` automation no longer turns off its own feeding switch when the
+  pump finishes, which could cancel the lamp's in-progress schedule recovery.
+- Upgrade: import both blueprints, bind the new finish automation to the same
+  lamp feeding switch, maintenance helper, wave pump and flow sensor, then
+  reload automations when feeding and maintenance are idle. Do not leave an
+  older feed owner enabled. Existing instances are not migrated automatically.
+  Verify the device-reported lamp mode and recovery status after a natural feed.
+
 ## 0.25.0 — 2026-10-26
 
 - Correct verified marine M5 live0x13 to raw0–200%; retain legacy encoding for unverified model codes. Channel/viewing/lightning limits follow model range; generic HA brightness semantics stay compatible. Historical accepted frames did not prove percentage encoding.

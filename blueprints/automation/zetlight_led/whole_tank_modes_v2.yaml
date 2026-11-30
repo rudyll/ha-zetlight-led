@@ -1,6 +1,6 @@
 blueprint:
   name: 整缸联动 — 喂食与维护 v2（单一恢复控制）
-  description: 维护优先于喂食。维护开始依次停造浪、关珊瑚灯、关蛋分、关回水； 无自动结束时限。两个模式都结束后，按回水、蛋分、造浪恢复正常供电/运行。 喂食使用所选原生按钮，保留已有喂食开关的倒计时。维护结束若仍在喂食，供电保持关闭。
+  description: 维护优先于喂食。维护开始依次停造浪、关珊瑚灯、关蛋分、关回水； 无自动结束时限。两个模式都结束后，按回水、蛋分、造浪恢复正常供电/运行。 喂食仅启用造浪原生喂食，回水和蛋分保持运行；配合独立的“造浪结束喂食”蓝图在造浪报告结束时关闭灯喂食，DualKey 可提前结束。灯倒计时在喂食关闭时跟随造浪设置并额外保留两分钟。维护结束若仍在喂食，先恢复回水和蛋分供电。
     灯只在维护开始前有开启意图时恢复当前日程/仍有效模式，不保存手动亮度快照。 请创建两个input_boolean：用户维护开关和自动管理的灯光恢复标记。 所有设备必须明确选择，不按名称猜；未到货恒温机不绑定。 启用前停用原有整缸喂食/维护自动化，避免多套规则操作同一设备。
     正常恢复假设回水、蛋分及造浪平时开启，不恢复任意手动断电状态。 回水开关报告开启后等待设定秒数再开蛋分；没有水位传感器，不等于测得水位稳定。回水未确认开启不启动蛋分，蛋分未确认关闭不切断回水。
   domain: automation
@@ -43,6 +43,18 @@ blueprint:
       selector:
         entity:
           domain: sensor
+    pump_feed_time:
+      name: 造浪泵喂食时间（分钟）
+      default: []
+      selector:
+        entity:
+          domain: number
+    light_feed_duration:
+      name: 灯的喂食倒计时（分钟）
+      default: []
+      selector:
+        entity:
+          domain: number
     skimmer_supply:
       name: 蛋分供电
       default: []
@@ -80,6 +92,8 @@ variables:
   pump: !input 'pump_fan'
   feed_button: !input 'pump_feed_button'
   flow: !input 'pump_flow_mode'
+  feed_time: !input 'pump_feed_time'
+  light_duration: !input 'light_feed_duration'
   skimmer: !input 'skimmer_supply'
   skimmer_pause: !input 'skimmer_dosing_pause'
   return_pump: !input 'return_supply'
@@ -89,10 +103,10 @@ trigger:
   id: reconcile
 - platform: state
   entity_id: !input 'feeding_switch'
-  id: mode
+  id: feeding_changed
 - platform: state
   entity_id: !input 'maintenance_toggle'
-  id: mode
+  id: maintenance_changed
 - platform: state
   entity_id: !input 'pump_fan'
   from: unavailable
@@ -134,6 +148,9 @@ trigger:
   attribute: command_error
   id: lamp_change
 - platform: state
+  entity_id: !input 'pump_feed_time'
+  id: feed_time_changed
+- platform: state
   entity_id: !input 'pump_flow_mode'
   from: unavailable
   id: reconcile
@@ -150,6 +167,19 @@ action:
     \ in ['on', 'off']) }}"
   timeout: 00:02:00
   continue_on_timeout: false
+- if: >-
+    {{ is_state(feeding, 'off') and feed_time not in [none, '', []]
+       and light_duration not in [none, '', []]
+       and is_number(states(feed_time))
+       and 1 <= states(feed_time) | float <= 60
+       and is_number(states(light_duration))
+       and states(light_duration) | float != states(feed_time) | float + 2 }}
+  then:
+  - action: number.set_value
+    target:
+      entity_id: !input 'light_feed_duration'
+    data:
+      value: "{{ states(feed_time) | float + 2 }}"
 - choose:
   - conditions: '{{ is_state(maintenance, ''on'') }}'
     sequence:
@@ -196,32 +226,58 @@ action:
   - choose:
     - conditions: '{{ is_state(feeding, ''on'') }}'
       sequence:
-      - if: "{{ feed_button not in [none, '', []] and\n   (flow in [none, '', []] or states(flow) != 'feed' or (pump\
-          \ not in [none, '', []] and is_state(pump, 'off'))) }}"
+      - if: >-
+          {{ trigger.id == 'maintenance_changed' and pump not in [none, '', []]
+             and is_state(pump, 'off') }}
+        then:
+        - action: fan.turn_on
+          continue_on_error: true
+          target:
+            entity_id: !input 'pump_fan'
+      - if: >-
+          {{ trigger.id in ['feeding_changed', 'maintenance_changed']
+             and feed_button not in [none, '', []]
+             and pump not in [none, '', []] and is_state(pump, 'on')
+             and flow not in [none, '', []]
+             and states(flow) in ['constant', 'pulse', 'sine', 'surge', 'turbulence'] }}
         then:
         - action: button.press
           continue_on_error: true
           target:
             entity_id: !input 'pump_feed_button'
-      - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''off'') }}'
+      - if: >-
+          {{ trigger.id == 'maintenance_changed' and return_pump not in [none, '', []]
+             and not is_state(return_pump, 'on') }}
         then:
-        - action: switch.turn_off
-          continue_on_error: true
-          target:
-            entity_id: !input 'skimmer_supply'
-      - wait_template: '{{ skimmer in [none, '''', []] or is_state(skimmer, ''off'') }}'
-        timeout: 00:00:10
-        continue_on_timeout: true
-      - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''off'') }}'
-        then:
-        - stop: 蛋分未确认关闭；保留回水供电，维护/喂食停止未完成。
-          error: true
-      - if: '{{ return_pump not in [none, '''', []] and not is_state(return_pump, ''off'') }}'
-        then:
-        - action: switch.turn_off
+        - action: switch.turn_on
           continue_on_error: true
           target:
             entity_id: !input 'return_supply'
+      - if: >-
+          {{ trigger.id == 'maintenance_changed' and skimmer not in [none, '', []]
+             and not is_state(skimmer, 'on')
+             and (skimmer_pause in [none, '', []] or is_state(skimmer_pause, 'off')) }}
+        then:
+        - wait_template: "{{ return_pump in [none, '', []] or is_state(return_pump, 'on') }}"
+          timeout: 00:00:10
+          continue_on_timeout: true
+        - if: "{{ return_pump not in [none, '', []] and not is_state(return_pump, 'on') }}"
+          then:
+          - stop: 回水未确认开启；不启动蛋分。
+            error: true
+        - delay:
+            seconds: !input 'skimmer_settle_seconds'
+        - if: >-
+            {{ not is_state(maintenance, 'off') or not is_state(feeding, 'on')
+               or (return_pump not in [none, '', []] and not is_state(return_pump, 'on'))
+               or (skimmer_pause not in [none, '', []] and not is_state(skimmer_pause, 'off')) }}
+          then:
+          - stop: 等待期间模式或回水状态改变；不启动蛋分。
+            error: true
+        - action: switch.turn_on
+          continue_on_error: true
+          target:
+            entity_id: !input 'skimmer_supply'
     - conditions: '{{ is_state(feeding, ''off'') }}'
       sequence:
       - if: '{{ return_pump not in [none, '''', []] and not is_state(return_pump, ''on'') }}'
@@ -230,7 +286,7 @@ action:
           continue_on_error: true
           target:
             entity_id: !input 'return_supply'
-      - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''on'') and (skimmer_pause in [none, '''', []] or is_state(skimmer_pause, ''off'')) }}'
+      - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''on'') and (flow in [none, '''', []] or states(flow) != ''feed'') and (skimmer_pause in [none, '''', []] or is_state(skimmer_pause, ''off'')) }}'
         then:
         - wait_template: '{{ return_pump in [none, '''', []] or is_state(return_pump, ''on'') }}'
           timeout: 00:00:10
@@ -251,7 +307,7 @@ action:
           target:
             entity_id: !input 'skimmer_supply'
       - if: '{{ pump not in [none, '''', []] and (not is_state(pump, ''on'') or (flow not in [none, '''', []] and
-          states(flow) == ''feed'') or trigger.id == ''mode'') }}'
+          states(flow) == ''feed'')) }}'
         then:
         - action: fan.turn_on
           continue_on_error: true
