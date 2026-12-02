@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- Keep return pump and skimmer powered during feeding. Use the wave pump's
-  native feed button; keep lamp feed duration as a two-minute backup after
-  the pump's configured feed time. Maintenance still owns supply shutdown.
+- Feed now confirms ATO and skimmer are off before stopping return, then starts
+  the wave pump's native feed. On exit it confirms return is on and waits before
+  restarting skimmer and an ATO that was on before feed, provided the high-water
+  lockout is clear. Maintenance still leaves ATO off for manual restart.
+- Upgrade: bind ATO supply, a separate feed ATO restore input_boolean and the
+  existing high-water lockout in the main blueprint. Ensure the maintenance
+  ATO rule is active; a failed ATO/skimmer off acknowledgement leaves return on.
 - Add `whole_tank_feed_finish.yaml` as a separate automation. The main
   `restart` automation no longer turns off its own feeding switch when the
   pump finishes, which could cancel the lamp's in-progress schedule recovery.

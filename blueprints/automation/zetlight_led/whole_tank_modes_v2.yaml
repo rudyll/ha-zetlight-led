@@ -1,8 +1,8 @@
 blueprint:
   name: 整缸联动 — 喂食与维护 v2（单一恢复控制）
-  description: 维护优先于喂食。维护开始依次停造浪、关珊瑚灯、关蛋分、关回水； 无自动结束时限。两个模式都结束后，按回水、蛋分、造浪恢复正常供电/运行。 喂食仅启用造浪原生喂食，回水和蛋分保持运行；配合独立的“造浪结束喂食”蓝图在造浪报告结束时关闭灯喂食，DualKey 可提前结束。灯倒计时在喂食关闭时跟随造浪设置并额外保留两分钟。维护结束若仍在喂食，先恢复回水和蛋分供电。
-    灯只在维护开始前有开启意图时恢复当前日程/仍有效模式，不保存手动亮度快照。 请创建两个input_boolean：用户维护开关和自动管理的灯光恢复标记。 所有设备必须明确选择，不按名称猜；未到货恒温机不绑定。 启用前停用原有整缸喂食/维护自动化，避免多套规则操作同一设备。
-    正常恢复假设回水、蛋分及造浪平时开启，不恢复任意手动断电状态。 回水开关报告开启后等待设定秒数再开蛋分；没有水位传感器，不等于测得水位稳定。回水未确认开启不启动蛋分，蛋分未确认关闭不切断回水。
+  description: 维护优先于喂食。喂食先记录补水器是否开启，再确认关闭补水器、蛋分，最后关闭回水；随后启用造浪原生喂食。独立的“造浪结束喂食”蓝图在造浪报告结束时关闭灯喂食，DualKey 可提前结束。喂食结束后先开回水、恢复造浪，回水确认并延时后恢复喂食前开启的补水器及蛋分；补水高水位联锁未解除时不自动恢复补水。灯倒计时在喂食关闭时跟随造浪设置并额外保留两分钟。
+    维护开始依次停造浪、关珊瑚灯、关补水器、关蛋分、关回水；维护结束后的补水器由独立维护规则保持人工开启，维护中结束喂食不自动恢复。请创建三个input_boolean：用户维护开关、灯光恢复标记和喂食补水恢复标记，并选择现有补水高水位联锁。所有设备必须明确选择，不按名称猜；未到货恒温机不绑定。启用前停用原有整缸喂食/维护自动化。
+    灯只在维护开始前有开启意图时恢复当前日程/仍有效模式，不保存手动亮度快照。正常恢复假设回水、蛋分及造浪平时开启，不恢复任意手动断电状态。回水开关报告开启后等待设定秒数再恢复补水器与蛋分；没有水位传感器，不等于测得水位稳定。回水未确认开启不启动补水器或蛋分，补水器或蛋分未确认关闭不切断回水。
   domain: automation
   input:
     feeding_switch:
@@ -73,6 +73,21 @@ blueprint:
       selector:
         entity:
           domain: switch
+    ato_supply:
+      name: 补水器供电（停回水前必须确认已关闭）
+      selector:
+        entity:
+          domain: switch
+    feed_ato_restore_marker:
+      name: 喂食前补水器开启标记（input_boolean，自动管理）
+      selector:
+        entity:
+          domain: input_boolean
+    ato_lockout:
+      name: 补水器高水位联锁（input_boolean）
+      selector:
+        entity:
+          domain: input_boolean
     skimmer_settle_seconds:
       name: 回水开启后蛋分等待（秒）
       default: 30
@@ -97,6 +112,9 @@ variables:
   skimmer: !input 'skimmer_supply'
   skimmer_pause: !input 'skimmer_dosing_pause'
   return_pump: !input 'return_supply'
+  ato: !input 'ato_supply'
+  feed_ato_marker: !input 'feed_ato_restore_marker'
+  ato_lockout_entity: !input 'ato_lockout'
 trigger:
 - platform: homeassistant
   event: start
@@ -129,6 +147,14 @@ trigger:
   id: reconcile
 - platform: state
   entity_id: !input 'return_supply'
+  from: unknown
+  id: reconcile
+- platform: state
+  entity_id: !input 'ato_supply'
+  from: unavailable
+  id: reconcile
+- platform: state
+  entity_id: !input 'ato_supply'
   from: unknown
   id: reconcile
 - platform: state
@@ -183,6 +209,11 @@ action:
 - choose:
   - conditions: '{{ is_state(maintenance, ''on'') }}'
     sequence:
+    - if: '{{ is_state(feed_ato_marker, ''on'') }}'
+      then:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: !input 'feed_ato_restore_marker'
     - if: "{{ not is_state(marker, 'on') and\n   (state_attr(lamp, 'active_mode') in ['schedule', 'manual', 'feeding',\
         \ 'viewing'] or is_state(lamp, 'on')) }}"
       then:
@@ -203,6 +234,13 @@ action:
         continue_on_error: true
         target:
           entity_id: !input 'light_entity'
+    - wait_template: '{{ is_state(ato, ''off'') }}'
+      timeout: 00:00:10
+      continue_on_timeout: true
+    - if: '{{ not is_state(ato, ''off'') }}'
+      then:
+      - stop: 补水器未确认关闭；保留回水供电。
+        error: true
     - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''off'') }}'
       then:
       - action: switch.turn_off
@@ -226,6 +264,50 @@ action:
   - choose:
     - conditions: '{{ is_state(feeding, ''on'') }}'
       sequence:
+      - if: '{{ is_state(ato, ''on'') and not is_state(feed_ato_marker, ''on'') }}'
+        then:
+        - action: input_boolean.turn_on
+          target:
+            entity_id: !input 'feed_ato_restore_marker'
+      - if: '{{ not is_state(ato, ''off'') }}'
+        then:
+        - action: switch.turn_off
+          continue_on_error: true
+          target:
+            entity_id: !input 'ato_supply'
+      - wait_template: '{{ is_state(ato, ''off'') }}'
+        timeout: 00:00:10
+        continue_on_timeout: true
+      - if: '{{ not is_state(ato, ''off'') }}'
+        then:
+        - stop: 补水器未确认关闭；保留回水供电。
+          error: true
+      - if: '{{ not is_state(skimmer, ''off'') }}'
+        then:
+        - action: switch.turn_off
+          continue_on_error: true
+          target:
+            entity_id: !input 'skimmer_supply'
+      - wait_template: '{{ is_state(skimmer, ''off'') }}'
+        timeout: 00:00:10
+        continue_on_timeout: true
+      - if: '{{ not is_state(skimmer, ''off'') }}'
+        then:
+        - stop: 蛋分未确认关闭；保留回水供电。
+          error: true
+      - if: '{{ not is_state(return_pump, ''off'') }}'
+        then:
+        - action: switch.turn_off
+          continue_on_error: true
+          target:
+            entity_id: !input 'return_supply'
+      - wait_template: '{{ is_state(return_pump, ''off'') }}'
+        timeout: 00:00:10
+        continue_on_timeout: true
+      - if: '{{ not is_state(return_pump, ''off'') }}'
+        then:
+        - stop: 回水未确认关闭；不启动造浪喂食。
+          error: true
       - if: >-
           {{ trigger.id == 'maintenance_changed' and pump not in [none, '', []]
              and is_state(pump, 'off') }}
@@ -245,48 +327,61 @@ action:
           continue_on_error: true
           target:
             entity_id: !input 'pump_feed_button'
-      - if: >-
-          {{ trigger.id == 'maintenance_changed' and return_pump not in [none, '', []]
-             and not is_state(return_pump, 'on') }}
-        then:
-        - action: switch.turn_on
-          continue_on_error: true
-          target:
-            entity_id: !input 'return_supply'
-      - if: >-
-          {{ trigger.id == 'maintenance_changed' and skimmer not in [none, '', []]
-             and not is_state(skimmer, 'on')
-             and (skimmer_pause in [none, '', []] or is_state(skimmer_pause, 'off')) }}
-        then:
-        - wait_template: "{{ return_pump in [none, '', []] or is_state(return_pump, 'on') }}"
-          timeout: 00:00:10
-          continue_on_timeout: true
-        - if: "{{ return_pump not in [none, '', []] and not is_state(return_pump, 'on') }}"
-          then:
-          - stop: 回水未确认开启；不启动蛋分。
-            error: true
-        - delay:
-            seconds: !input 'skimmer_settle_seconds'
-        - if: >-
-            {{ not is_state(maintenance, 'off') or not is_state(feeding, 'on')
-               or (return_pump not in [none, '', []] and not is_state(return_pump, 'on'))
-               or (skimmer_pause not in [none, '', []] and not is_state(skimmer_pause, 'off')) }}
-          then:
-          - stop: 等待期间模式或回水状态改变；不启动蛋分。
-            error: true
-        - action: switch.turn_on
-          continue_on_error: true
-          target:
-            entity_id: !input 'skimmer_supply'
     - conditions: '{{ is_state(feeding, ''off'') }}'
       sequence:
+      - if: '{{ is_state(feed_ato_marker, ''on'') and is_state(ato_lockout_entity, ''on'') }}'
+        then:
+        - action: input_boolean.turn_off
+          target:
+            entity_id: !input 'feed_ato_restore_marker'
       - if: '{{ return_pump not in [none, '''', []] and not is_state(return_pump, ''on'') }}'
         then:
         - action: switch.turn_on
           continue_on_error: true
           target:
             entity_id: !input 'return_supply'
-      - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''on'') and (flow in [none, '''', []] or states(flow) != ''feed'') and (skimmer_pause in [none, '''', []] or is_state(skimmer_pause, ''off'')) }}'
+      - if: '{{ pump not in [none, '''', []] and (not is_state(pump, ''on'') or (flow not in [none, '''', []] and
+          states(flow) == ''feed'')) }}'
+        then:
+        - action: fan.turn_on
+          continue_on_error: true
+          target:
+            entity_id: !input 'pump_fan'
+      - if: '{{ is_state(feed_ato_marker, ''on'') and is_state(ato_lockout_entity, ''off'') }}'
+        then:
+        - wait_template: '{{ is_state(return_pump, ''on'') }}'
+          timeout: 00:00:10
+          continue_on_timeout: true
+        - if: '{{ not is_state(return_pump, ''on'') }}'
+          then:
+          - stop: 回水未确认开启；补水器保持关闭。
+            error: true
+        - delay:
+            seconds: !input 'skimmer_settle_seconds'
+        - if: '{{ not is_state(maintenance, ''off'') or not is_state(feeding, ''off'') or not is_state(return_pump, ''on'') or not is_state(ato_lockout_entity, ''off'') }}'
+          then:
+          - if: '{{ is_state(ato_lockout_entity, ''on'') }}'
+            then:
+            - action: input_boolean.turn_off
+              target:
+                entity_id: !input 'feed_ato_restore_marker'
+          - stop: 等待期间模式或联锁改变；补水器保持关闭。
+            error: true
+        - if: '{{ not is_state(ato, ''on'') }}'
+          then:
+          - action: switch.turn_on
+            continue_on_error: true
+            target:
+              entity_id: !input 'ato_supply'
+        - wait_template: '{{ is_state(ato, ''on'') }}'
+          timeout: 00:00:10
+          continue_on_timeout: true
+        - if: '{{ is_state(ato, ''on'') }}'
+          then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input 'feed_ato_restore_marker'
+      - if: '{{ skimmer not in [none, '''', []] and not is_state(skimmer, ''on'') and (skimmer_pause in [none, '''', []] or is_state(skimmer_pause, ''off'')) }}'
         then:
         - wait_template: '{{ return_pump in [none, '''', []] or is_state(return_pump, ''on'') }}'
           timeout: 00:00:10
@@ -306,13 +401,6 @@ action:
           continue_on_error: true
           target:
             entity_id: !input 'skimmer_supply'
-      - if: '{{ pump not in [none, '''', []] and (not is_state(pump, ''on'') or (flow not in [none, '''', []] and
-          states(flow) == ''feed'')) }}'
-        then:
-        - action: fan.turn_on
-          continue_on_error: true
-          target:
-            entity_id: !input 'pump_fan'
   - if: '{{ is_state(marker, ''on'') }}'
     then:
     - if: '{{ state_attr(lamp, ''active_mode'') == ''off'' or is_state(lamp, ''off'') }}'

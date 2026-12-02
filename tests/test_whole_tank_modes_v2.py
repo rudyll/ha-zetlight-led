@@ -13,13 +13,15 @@ FINISH=yaml.load((ROOT/'blueprints/automation/zetlight_led/whole_tank_feed_finis
 ENV=Environment(undefined=StrictUndefined)
 INPUTS=dict(feeding_switch='switch.feed',maintenance_toggle='input_boolean.maint',
  light_restore_marker='input_boolean.marker',light_entity='light.coral',pump_fan='fan.wave',
- pump_feed_button='button.feed',pump_flow_mode='sensor.flow',pump_feed_time='number.pump_feed_time',light_feed_duration='number.light_feed_duration',skimmer_supply='switch.skimmer',skimmer_dosing_pause='input_boolean.pause',return_supply='switch.return',skimmer_settle_seconds=30)
+ pump_feed_button='button.feed',pump_flow_mode='sensor.flow',pump_feed_time='number.pump_feed_time',light_feed_duration='number.light_feed_duration',skimmer_supply='switch.skimmer',skimmer_dosing_pause='input_boolean.pause',return_supply='switch.return',ato_supply='switch.ato',feed_ato_restore_marker='input_boolean.feed_ato',ato_lockout='input_boolean.ato_lockout',skimmer_settle_seconds=30)
 class Sim:
  def __init__(self,states=None,mode='schedule',fail=(),inputs=None,delay_hook=None):
-  self.inputs=dict(INPUTS,**(inputs or {}));self.states={'switch.feed':'off','input_boolean.maint':'off','input_boolean.pause':'off',
+  self.inputs=dict(INPUTS,**(inputs or {}));self.states={'switch.feed':'off','input_boolean.maint':'off','input_boolean.pause':'off','input_boolean.feed_ato':'off','input_boolean.ato_lockout':'off','switch.ato':'on',
    'input_boolean.marker':'off','light.coral':'on','fan.wave':'on','button.feed':'unknown',
    'sensor.flow':'sine','number.pump_feed_time':'5','number.light_feed_duration':'7','switch.skimmer':'on','switch.return':'on'}
-  self.states.update(states or {});self.attrs={'active_mode':mode,'command_error':None};self.calls=[];self.fail=set(fail);self.delays=[];self.delay_hook=delay_hook;self.stopped=None
+  self.states.update(states or {});
+  if self.states['input_boolean.maint']=='on' and 'switch.ato' not in (states or {}):self.states['switch.ato']='off'
+  self.attrs={'active_mode':mode,'command_error':None};self.calls=[];self.fail=set(fail);self.delays=[];self.delay_hook=delay_hook;self.stopped=None
  def val(self,x):
   if isinstance(x,Input):return self.inputs[x]
   if isinstance(x,str) and ('{{' in x or '{%' in x):return ENV.from_string(x).render(**self.ctx).strip()
@@ -74,14 +76,14 @@ class ModesTests(unittest.TestCase):
   self.assertEqual(s.states['input_boolean.marker'],'on')
  def test_end_restores_return_skimmer_wave_then_owned_light(self):
   s=Sim({'input_boolean.marker':'on','fan.wave':'off','switch.skimmer':'off','switch.return':'off','light.coral':'off'},mode='off')
-  self.assertEqual(s.run(),[('switch.turn_on','switch.return'),('switch.turn_on','switch.skimmer'),('fan.turn_on','fan.wave'),('light.turn_on','light.coral'),('input_boolean.turn_off','input_boolean.marker')])
+  self.assertEqual(s.run(),[('switch.turn_on','switch.return'),('fan.turn_on','fan.wave'),('switch.turn_on','switch.skimmer'),('light.turn_on','light.coral'),('input_boolean.turn_off','input_boolean.marker')])
  def test_maintenance_wins_over_feed_even_if_feed_ends(self):
   s=Sim({'input_boolean.maint':'on','switch.feed':'on'});s.run();s.calls=[];s.states['switch.feed']='off';s.run()
   self.assertEqual(s.calls,[])
   for e in ['fan.wave','switch.skimmer','switch.return','light.coral']:self.assertEqual(s.states[e],'off')
- def test_maintenance_end_while_feeding_restores_supplies(self):
+ def test_maintenance_end_while_feeding_keeps_supplies_off(self):
   s=Sim({'switch.feed':'on','input_boolean.marker':'on','fan.wave':'off','switch.skimmer':'off','switch.return':'off','light.coral':'off'},mode='off');s.run(trigger='maintenance_changed')
-  self.assertEqual(s.states['switch.skimmer'],'on');self.assertEqual(s.states['switch.return'],'on')
+  self.assertEqual(s.states['switch.skimmer'],'off');self.assertEqual(s.states['switch.return'],'off')
   self.assertIn(('fan.turn_on','fan.wave'),s.calls);self.assertIn(('button.press','button.feed'),s.calls)
   self.assertEqual(s.attrs['active_mode'],'feeding')
  def test_unknown_modes_do_not_restore_but_maintenance_can_stop(self):
@@ -102,10 +104,37 @@ class ModesTests(unittest.TestCase):
   s=Sim({'switch.feed':'on'});s.run(trigger='feeding_changed');self.assertEqual(s.states['sensor.flow'],'feed');self.assertIn(('button.press','button.feed'),s.calls)
   s.calls=[];s.run(trigger='reconcile');self.assertNotIn(('button.press','button.feed'),s.calls)
   s.states['switch.feed']='off';s.calls=[];s.run(trigger='feeding_changed');self.assertIn(('fan.turn_on','fan.wave'),s.calls);self.assertEqual(s.states['sensor.flow'],'sine')
- def test_feeding_keeps_return_and_skimmer_running(self):
+ def test_feeding_stops_ato_skimmer_then_return(self):
   s=Sim({'switch.feed':'on'});s.run(trigger='feeding_changed')
-  self.assertEqual(s.states['switch.return'],'on');self.assertEqual(s.states['switch.skimmer'],'on')
-  self.assertNotIn(('switch.turn_off','switch.return'),s.calls);self.assertNotIn(('switch.turn_off','switch.skimmer'),s.calls)
+  self.assertEqual(s.states['switch.return'],'off');self.assertEqual(s.states['switch.skimmer'],'off');self.assertEqual(s.states['switch.ato'],'off')
+  self.assertEqual(s.states['input_boolean.feed_ato'],'on')
+  self.assertLess(s.calls.index(('switch.turn_off','switch.ato')),s.calls.index(('switch.turn_off','switch.skimmer')))
+  self.assertLess(s.calls.index(('switch.turn_off','switch.skimmer')),s.calls.index(('switch.turn_off','switch.return')))
+ def test_failed_ato_or_skimmer_stop_keeps_return_on(self):
+  for failed in [('switch.turn_off','switch.ato'),('switch.turn_off','switch.skimmer')]:
+   s=Sim({'switch.feed':'on'},fail=[failed]);s.run(trigger='feeding_changed')
+   self.assertEqual(s.states['switch.return'],'on');self.assertIsNotNone(s.stopped)
+ def test_feed_restores_only_previously_on_ato_after_return_and_lockout_check(self):
+  s=Sim({'switch.feed':'on'});s.run(trigger='feeding_changed');s.states['switch.feed']='off';s.calls=[];s.run(trigger='feeding_changed')
+  self.assertLess(s.calls.index(('switch.turn_on','switch.return')),s.calls.index(('switch.turn_on','switch.ato')))
+  self.assertEqual(s.states['switch.ato'],'on');self.assertEqual(s.states['input_boolean.feed_ato'],'off')
+  self.assertEqual(s.delays,[30,30])
+  s=Sim({'switch.feed':'on','switch.ato':'off'});s.run(trigger='feeding_changed');s.states['switch.feed']='off';s.calls=[];s.run(trigger='feeding_changed')
+  self.assertNotIn(('switch.turn_on','switch.ato'),s.calls)
+  s=Sim({'switch.feed':'off','switch.ato':'off','input_boolean.feed_ato':'on','input_boolean.ato_lockout':'on'})
+  s.run(trigger='feeding_changed');self.assertNotIn(('switch.turn_on','switch.ato'),s.calls);self.assertEqual(s.states['input_boolean.feed_ato'],'off')
+ def test_feed_return_failure_keeps_ato_and_skimmer_off(self):
+  s=Sim({'switch.return':'off','switch.skimmer':'off','switch.ato':'off','input_boolean.feed_ato':'on'},fail=[('switch.turn_on','switch.return')])
+  s.run(trigger='feeding_changed')
+  self.assertNotIn(('switch.turn_on','switch.ato'),s.calls);self.assertNotIn(('switch.turn_on','switch.skimmer'),s.calls)
+ def test_feed_lockout_during_delay_abandons_auto_ato_restore(self):
+  s=Sim({'switch.return':'off','switch.skimmer':'off','switch.ato':'off','input_boolean.feed_ato':'on'},delay_hook=lambda sim:sim.states.update({'input_boolean.ato_lockout':'on'}))
+  s.run(trigger='feeding_changed')
+  self.assertNotIn(('switch.turn_on','switch.ato'),s.calls);self.assertEqual(s.states['input_boolean.feed_ato'],'off')
+ def test_maintenance_clears_feed_ato_restore_and_waits_for_separate_ato_rule(self):
+  s=Sim({'input_boolean.maint':'on','switch.ato':'on','input_boolean.feed_ato':'on'});s.run(trigger='maintenance_changed')
+  self.assertEqual(s.states['input_boolean.feed_ato'],'off')
+  self.assertNotIn(('switch.turn_off','switch.return'),s.calls)
  def test_pump_feed_completion_ends_lamp_feeding(self):
   self.assertEqual(BP['mode'],'restart')
   self.assertFalse(any(row.get('id')=='pump_feed_finished' for row in BP['trigger']))

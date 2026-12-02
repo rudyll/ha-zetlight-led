@@ -37,7 +37,7 @@
 
 | 蓝图 | 作用 | 一键导入 |
 |---|---|---|
-| whole_tank_modes_v2 | 喂食保持回水和蛋分运行；维护独立停机 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_modes_v2.yaml) |
+| whole_tank_modes_v2 | 喂食顺序停补水、蛋分、回水；结束后确认回水再恢复 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_modes_v2.yaml) |
 | whole_tank_feed_finish | 造浪结束时独立关闭灯喂食，配合上一条 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_feed_finish.yaml) |
 | whole_tank_feed | 灯喂食→泵暂停，喂完恢复 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_feed.yaml) |
 | whole_tank_storm | 雷暴：随机间隔的「闪电 + 泵打大浪」一阵阵 | [导入](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Frudyll%2Fha-zetlight-led%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzetlight_led%2Fwhole_tank_storm.yaml) |
@@ -178,10 +178,14 @@ lightning-rainy执行。均为草稿值，未实机验收；风暴的fan百分�
 
 `whole_tank_modes_v2.yaml` coordinates native feed and maintenance through one
 owner. Select an input_boolean maintenance helper, a separate persistent lamp
-restore marker, explicit native feed button/flow sensor, the pump's native feed
-time, the lamp's backup feed duration, and confirmed supply entities. Feeding
-leaves return and skimmer power on and presses the wave pump's native feed button
-once. While idle, the lamp's backup timer tracks the pump's feed time plus two
+restore marker, a separate feed ATO restore marker, the ATO high-water lockout,
+explicit native feed button/flow sensor, the pump's native feed time, the lamp's
+backup feed duration, and confirmed supply entities. Feeding records whether ATO
+was on, confirms ATO and skimmer off, cuts return, then presses the wave pump's
+native feed button once. When feeding ends, return is restored first; after its
+on report and the configured delay, only a previously-on ATO with a clear
+lockout is restored. Skimmer is also restored after return confirmation and delay.
+While idle, the lamp's backup timer tracks the pump's feed time plus two
 minutes. A DualKey raw button is a momentary event source, not the persistent
 maintenance switch for this dropdown.
 
@@ -193,8 +197,10 @@ main automation reacts. An explicit DualKey feed-off action still ends feeding
 early. Do not enable the old `whole_tank_feed.yaml` or other feed/maintenance
 owners alongside this pair; that older blueprint intentionally cuts extra power.
 
-Maintenance: stop wave/lamp, stop skimmer, confirm reported off (10s timeout),
-then cut return. Normal restore: return first; confirm reported on (10s timeout),
+Maintenance: stop wave/lamp, ensure ATO is off through the separate maintenance
+ATO automation, stop skimmer, confirm reported off (10s timeout), then cut return.
+The maintenance ATO policy keeps it off for manual restart afterward. Normal
+restore: return first; confirm reported on (10s timeout),
 wait selected settle duration (this household30s), recheck modes and return, then
 start skimmer. Unknown modes do not restore supplies. Both modes off are required
 for normal restoration; maintenance wins over feeding. If a related acknowledgement
