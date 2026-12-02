@@ -195,7 +195,7 @@ reports a transition from `feed` to normal flow, this independent automation
 closes lamp feeding and lets the lamp finish its schedule recovery before the
 main automation reacts. An explicit DualKey feed-off action still ends feeding
 early. Do not enable the old `whole_tank_feed.yaml` or other feed/maintenance
-owners alongside this pair; that older blueprint intentionally cuts extra power.
+owners alongside this pair; two owners could issue conflicting device commands.
 
 Maintenance: stop wave/lamp, ensure ATO is off through the separate maintenance
 ATO automation, stop skimmer, confirm reported off (10s timeout), then cut return.
@@ -208,8 +208,8 @@ fails, leave the dependent action undone and raise an automation trace error.
 
 HA relay state is not measured water level/flow. There is no level sensor and
 no automatic maintenance expiry. A restart can restart the conservative wait.
-Only lamp power ownership is retained; normal supply restoration assumes wave,
-skimmer and return should be on, not arbitrary manual-off snapshots. A lamp off
+Lamp and pre-feed ATO ownership are retained; normal supply restoration assumes
+wave, skimmer and return should be on, not arbitrary manual-off snapshots. A lamp off
 before maintenance stays off; owned restoration uses retained mode/current program,
 not a saved manual-slider brightness. Heater/master/unknown endpoints are unbound.
 
