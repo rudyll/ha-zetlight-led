@@ -27,8 +27,8 @@ class Sim:
   if isinstance(x,str) and ('{{' in x or '{%' in x):return ENV.from_string(x).render(**self.ctx).strip()
   return x
  def yes(self,x):return self.val(x)=='True'
- def run(self,trigger='mode'):
-  self.ctx={'trigger':{'id':trigger},'states':lambda e:self.states.get(e,'unknown'),'is_number':lambda v: str(v).replace('.','',1).isdigit(),
+ def run(self,trigger='mode',attribute=None,confirmation=None):
+  self.ctx={'trigger':{'id':trigger,'attribute':attribute,'to_state':{'attributes':{'state_confirmation':confirmation}}},'states':lambda e:self.states.get(e,'unknown'),'is_number':lambda v: str(v).replace('.','',1).isdigit(),
    'is_state':lambda e,v:self.states.get(e,'unknown')==v,
    'state_attr':lambda e,k:self.attrs.get(k) if e=='light.coral' else None}
   self.ctx.update({k:self.val(v) for k,v in BP['variables'].items()})
@@ -100,6 +100,18 @@ class ModesTests(unittest.TestCase):
   s=Sim({'input_boolean.marker':'on','light.coral':'off'},mode='off',fail=[('light.turn_on','light.coral')]);s.run()
   self.assertEqual(s.states['input_boolean.marker'],'on')
   s.fail=set();s.run(trigger='reconcile');self.assertEqual(s.states['input_boolean.marker'],'off')
+ def test_unconfirmed_lamp_mode_does_not_restart_maintenance_transition(self):
+  for phase in [{'input_boolean.maint':'on'},{'input_boolean.marker':'on'}]:
+   s=Sim(phase)
+   self.assertEqual(s.run(trigger='lamp_change',attribute='active_mode',confirmation=None),[])
+   self.assertEqual(s.run(trigger='lamp_change',attribute='active_mode',confirmation='intent_only'),[])
+   self.assertTrue(s.yes(BP['condition'][0]['value_template']) is False)
+   s=Sim(phase)
+   s.run(trigger='lamp_change',attribute='active_mode',confirmation='device_reported')
+   self.assertTrue(s.calls)
+  s=Sim({'input_boolean.marker':'on'})
+  s.run(trigger='lamp_change',attribute='command_error',confirmation=None)
+  self.assertTrue(s.calls)
  def test_native_feed_is_preserved_and_not_repressed_if_active(self):
   s=Sim({'switch.feed':'on'});s.run(trigger='feeding_changed');self.assertEqual(s.states['sensor.flow'],'feed');self.assertIn(('button.press','button.feed'),s.calls)
   s.calls=[];s.run(trigger='reconcile');self.assertNotIn(('button.press','button.feed'),s.calls)

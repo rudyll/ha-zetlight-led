@@ -186,8 +186,12 @@ trigger:
   id: reconcile
 condition:
 - condition: template
-  value_template: '{{ trigger.id != ''lamp_change'' or is_state(maintenance, ''on'') or is_state(marker, ''on'')
-    }}'
+  value_template: >-
+    {{ trigger.id != 'lamp_change' or
+       ((is_state(maintenance, 'on') or is_state(marker, 'on')) and
+        (trigger.attribute != 'active_mode' or
+         (trigger.to_state is not none and
+          trigger.to_state.attributes.get('state_confirmation') == 'device_reported'))) }}
 action:
 - wait_template: "{{ states(maintenance) in ['on', 'off'] and\n   (is_state(maintenance, 'on') or states(feeding)\
     \ in ['on', 'off']) }}"
